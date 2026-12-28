@@ -37,7 +37,7 @@ const TAM_SENAL = 0.09;
 const AMPL_MOVIMIENTO = 0.35;
 const ESCALA_EXTRA = 0.06;
 const PISO_NODO = 0.42; // los nodos nunca se apagan del todo
-const AMPL_NODO = 1.25;
+const AMPL_NODO = 0.75;
 
 /* Activación regional por scroll: frontal → parietal → occipital → cerebelo → tallo */
 const SIGMA_REGION = 0.11;
@@ -472,9 +472,9 @@ function crearMaterialMasa(uniforms: Record<string, THREE.IUniform>): THREE.Shad
         col += vec3(1.0, 0.88, 0.66) * specCalido;
         col += vec3(0.78, 0.88, 1.0) * (specFrio + rim * 0.46);
         // Glow dorado de la región activada por el scroll
-        col += vec3(1.0, 0.66, 0.28) * vAct * 0.85;
+        col += vec3(1.0, 0.66, 0.28) * vAct * 0.09 * mix(0.06, 1.0, vOcl);
         // Trazas doradas fijas: folias del cerebelo y fibras del tallo
-        col += vec3(1.0, 0.62, 0.25) * vOro * (0.5 + 0.9 * vAct);
+        col += vec3(1.0, 0.62, 0.25) * vOro * (0.5 + 0.45 * vAct);
         float f = smoothstep(uFogNear, uFogFar, vProf);
         col = mix(col, uFondo, f);
         gl_FragColor = vec4(col, 1.0);
@@ -513,7 +513,7 @@ function crearMaterialNodos(uniforms: Record<string, THREE.IUniform>): THREE.Sha
         vTono = tono;
         vHot = hot;
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
-        gl_PointSize = uTam * (1.0 + act * 0.9 + hot * 0.15) * uPx / max(0.1, -mv.z);
+        gl_PointSize = uTam * (1.0 + act * 0.55 + hot * 0.15) * uPx / max(0.1, -mv.z);
         gl_Position = projectionMatrix * mv;
       }
     `,
@@ -557,7 +557,7 @@ function crearMaterialAristas(uniforms: Record<string, THREE.IUniform>): THREE.S
       uniform vec3 uOro;
       varying float vAct;
       void main() {
-        gl_FragColor = vec4(uOro * (0.8 + vAct * 1.3), 0.3 + vAct * 0.5);
+        gl_FragColor = vec4(uOro * (0.8 + vAct * 0.8), 0.3 + vAct * 0.3);
       }
     `,
   });
@@ -586,7 +586,7 @@ function crearMaterialSenales(uniforms: Record<string, THREE.IUniform>): THREE.S
         vec3 p = mix(pA, pB, aT);
         vAct = max(actA, actB);
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
-        gl_PointSize = uTam * (1.0 + vAct * 0.6) * uPx / max(0.1, -mv.z);
+        gl_PointSize = uTam * (1.0 + vAct * 0.4) * uPx / max(0.1, -mv.z);
         gl_Position = projectionMatrix * mv;
       }
     `,
@@ -596,8 +596,8 @@ function crearMaterialSenales(uniforms: Record<string, THREE.IUniform>): THREE.S
       void main() {
         float d = length(gl_PointCoord - 0.5);
         float a = smoothstep(0.5, 0.05, d);
-        vec3 col = uSenal * (0.85 + vAct * 0.9);
-        gl_FragColor = vec4(col, a * (0.55 + vAct * 0.45));
+        vec3 col = uSenal * (0.85 + vAct * 0.5);
+        gl_FragColor = vec4(col, a * (0.55 + vAct * 0.3));
       }
     `,
   });
