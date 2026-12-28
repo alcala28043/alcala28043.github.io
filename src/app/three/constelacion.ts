@@ -7,22 +7,45 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-/* Parámetros del cerebro (ver plan de diseño) */
-const SEMIEJES_X = 1.35; // semieje x (ancho) de cada hemisferio
-const SEMIEJES_Y = 1.08; // semieje y (alto)
-const SEMIEJES_Z = 1.78; // semieje z (largo)
-const ANCHO_FISURA = 0.3; // se omite la banda |x| < esto (fisura longitudinal)
-const POR_HEMISFERIO = 140; // nodos por hemisferio
-const PUNTOS_CEREBELO = 36;
-const PUNTOS_TALLO = 12;
+/* Parámetros del cerebro: perfil anatómico sagital extruido en 3D.
+   z = frente(+)/occipital(−), y = arriba(+)/abajo(−), x = lateral. */
+const PERFIL: [number, number][] = [
+  [2.02, 0.1], [1.86, 0.6], [1.24, 1.06], [0.42, 1.34],
+  [-0.4, 1.3], [-1.18, 0.92], [-1.66, 0.5], [-1.92, -0.02],
+  [-1.58, -0.4], [-1.28, -0.54], [-0.8, -0.7], [0.05, -0.88],
+  [0.85, -0.74], [1.55, -0.44], [1.92, -0.16],
+];
+const PASOS_CURVA = 6; // muestras Catmull-Rom por tramo del perfil
+const FISURA = 0.16; // semielipse lateral por hemisferio
+const ANCHO = 1.12; // semianchura lateral máxima (abombamiento del hemisferio)
+const N_RELLENO = 200; // nodos de relleno (volumen con pliegues)
+const N_INTERIOR = 50; // nodos internos (red neuronal interna)
+const PUNTOS_CEREBELO = 55;
+const PUNTOS_TALLO = 13;
+const CEREBELO = { z: -1.28, y: -0.95, rz: 0.5, ry: 0.34, ancho: 0.72 };
 const COLOR_FONDO = 0x07080d;
 const COLOR_ACENTO = '#46e8c2';
 const COLOR_AMBAR = '#ffb054';
-const NUM_SENALES = 90;
-const K_VECINOS = 3; // vecinos más cercanos por nodo al trazar aristas
-const DIST_MAX_ARISTA = 1.0; // tope de distancia para conectar
-const PISO_BRILLO = 0.55; // los nodos nunca se apagan del todo
+const NUM_SENALES = 100;
+const K_VECINOS = 3; // vecinos más cercanos por nodo de superficie/cerebelo
+const K_INTERNOS = 4; // conexiones por nodo interno (cuerdas largas)
+const DIST_SUP_ARISTA = 0.62; // tope de distancia en superficie
+const DIST_CER_ARISTA = 0.5; // tope de distancia en cerebelo (folias cortas)
+const DIST_INT_ARISTA = 1.5; // tope de distancia de las cuerdas internas
+const DIST_TALLO_ARISTA = 1.2; // tope para unir el tallo con la red
+const PISO_BRILLO = 0.22; // reposo oscuro: el resto del cerebro queda apenas insinuado
+const AMPL_BRILLO = 1.25; // realce máximo de una región activada (contraste alto)
+const SIGMA_REGION = 0.13; // anchura gaussiana de la activación regional
+/* Scroll de máxima activación por región: frontal → parietal → occipital → cerebelo → tallo */
+const CENTROS_ACTIVACION = [0.1, 0.36, 0.62, 0.88, 0.97];
+const AMPL_MOVIMIENTO = 0.85; // desplazamiento de la región al activarse (× dir)
+const ESCALA_ACTIVADA = 0.85; // escala extra de los nodos al activarse
 const SEMILLA = 20261228; // PRNG determinista: misma forma en cada carga
+/* Dirección en la que cada región "se mueve" cuando se ilumina */
+const DIR_REGION: [number, number, number][] = [
+  [0, 0.1, 0.3], [0, 0.3, 0], [0, 0.05, -0.3], [0, -0.22, -0.18], [0, -0.3, 0],
+];
+const DIR_VECTOR = DIR_REGION.map(([x, y, z]) => new THREE.Vector3(x, y, z));
 
 export interface OpcionesMotor {
   /** true → un solo fotograma estático por cambio de progreso, sin bucle RAF */
@@ -42,6 +65,9 @@ interface PuntoRed {
   posicion: THREE.Vector3;
   tono: number; // 0..1, tinte espacial (más arriba → más ámbar)
   fase: number;
+  tipo: number; // 0 superficie, 1 interno, 2 cerebelo, 3 tallo
+  region: number; // 0 frontal, 1 parietal, 2 occipital, 3 cerebelo, 4 tallo
+  brillo: number; // 0..1, modulación base por pliegues y surcos
 }
 
 interface Senal {
@@ -62,88 +88,220 @@ function crearAzar(semilla: number): () => number {
   };
 }
 
-/* Pliegues: ruido senoidal multi-octava sobre la dirección esférica */
-function pliegues(sx: number, sy: number, sz: number, escala: number): number {
+/* Curva cerrada Catmull-Rom del perfil sagital, muestreada */
+function muestrearPerfil(): [number, number][] {
+  const n = PERFIL.length;
+  const pts: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    const p0 = PERFIL[(i - 1 + n) % n];
+    const p1 = PERFIL[i];
+    const p2 = PERFIL[(i + 1) % n];
+    const p3 = PERFIL[(i + 2) % n];
+    for (let s = 0; s < PASOS_CURVA; s++) {
+      const t = s / PASOS_CURVA;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      pts.push([
+        0.5 * (2 * p1[0] + (-p0[0] + p2[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3),
+        0.5 * (2 * p1[1] + (-p0[1] + p2[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3),
+      ]);
+    }
+  }
+  return pts;
+}
+const BORDE = muestrearPerfil();
+
+/* Test punto-en-polígono sobre el perfil (ray casting en 2D) */
+function dentroPerfil(z: number, y: number): boolean {
+  let dentro = false;
+  for (let i = 0, j = BORDE.length - 1; i < BORDE.length; j = i++) {
+    const [zi, yi] = BORDE[i];
+    const [zj, yj] = BORDE[j];
+    if (yi > y !== yj > y && z < ((zj - zi) * (y - yi)) / (yj - yi) + zi) dentro = !dentro;
+  }
+  return dentro;
+}
+
+/* Distancia de un punto al contorno del perfil */
+function distBorde(z: number, y: number): number {
+  let min = Infinity;
+  for (let i = 0; i < BORDE.length; i++) {
+    const [az, ay] = BORDE[i];
+    const [bz, by] = BORDE[(i + 1) % BORDE.length];
+    const dz = bz - az;
+    const dy = by - ay;
+    const t = Math.max(0, Math.min(1, ((z - az) * dz + (y - ay) * dy) / (dz * dz + dy * dy)));
+    const d = Math.hypot(z - az - t * dz, y - ay - t * dy);
+    if (d < min) min = d;
+  }
+  return min;
+}
+
+/* Pliegues: ruido senoidal en el plano del perfil → giros y surcos visibles */
+function pliegues(z: number, y: number): number {
   return (
-    0.16 * Math.sin(3.1 * sx * escala + 1.7) * Math.sin(2.7 * sy * escala + 0.8) * Math.sin(3.9 * sz * escala + 2.3) +
-    0.09 * Math.sin(6.3 * sy * escala + 1.1) * Math.sin(5.1 * sz * escala + 2.9) +
-    0.05 * Math.sin(9.7 * sx * escala + 3.3 * sz) * Math.cos(8.3 * sy * escala - 2.1 * sz)
+    0.55 * Math.sin(3.2 * z + 1.3) * Math.sin(4.1 * y - 0.7) +
+    0.3 * Math.sin(5.7 * z - 2.2 * y + 1.1) +
+    0.15 * Math.sin(8.9 * z + 6.3 * y)
   );
 }
 
-/* Posiciones deterministas: hemisferios elipsoidales, cerebelo y tallo */
+/* Surco lateral: banda oscura diagonal (frente ↔ temporal) */
+function surcoLateral(z: number, y: number): number {
+  const az = 1.05;
+  const ay = -0.3;
+  const bz = -0.5;
+  const by = -0.72;
+  const dz = bz - az;
+  const dy = by - ay;
+  const t = Math.max(0, Math.min(1, ((z - az) * dz + (y - ay) * dy) / (dz * dz + dy * dy)));
+  return Math.hypot(z - az - t * dz, y - ay - t * dy) < 0.16 ? 0.35 : 1;
+}
+
+/* Región anatómica según la profundidad z (frente en +z) */
+function regionDe(z: number): number {
+  return z > 0.6 ? 0 : z > -0.7 ? 1 : 2;
+}
+
+/* Posiciones deterministas: perfil anatómico extruido en dos hemisferios,
+   cerebelo con folias y tallo. `brillo` base sale de pliegues y surcos. */
 function construirPuntos(): PuntoRed[] {
   const puntos: PuntoRed[] = [];
   const azar = crearAzar(SEMILLA);
-  let indice = 0;
-  const agregar = (x: number, y: number, z: number): void => {
+  const agregar = (x: number, y: number, z: number, tipo: number, region: number, brillo: number): void => {
     puntos.push({
       posicion: new THREE.Vector3(x, y, z),
-      tono: Math.min(1, Math.max(0, 0.5 + y / (2 * SEMIEJES_Y))),
-      fase: (indice * 2.399963) % (Math.PI * 2), // razón áurea, variado
+      tono: Math.min(1, Math.max(0, 0.5 + y / 2.6)),
+      fase: (puntos.length * 2.399963) % (Math.PI * 2), // razón áurea, variado
+      tipo,
+      region,
+      brillo,
     });
-    indice++;
   };
 
-  /* Hemisferios: muestreo esférico con rechazo en la fisura */
-  const minSx = ANCHO_FISURA / SEMIEJES_X;
-  for (const lado of [1, -1]) {
-    let colocados = 0;
-    for (let intento = 0; colocados < POR_HEMISFERIO && intento < POR_HEMISFERIO * 40; intento++) {
-      const cosT = azar() * 2 - 1;
-      const sinT = Math.sqrt(1 - cosT * cosT);
-      const phi = azar() * Math.PI * 2;
-      const sx = sinT * Math.cos(phi);
-      if (sx * lado <= 0 || Math.abs(sx) < minSx) continue;
-      const sy = cosT;
-      const sz = sinT * Math.sin(phi);
-      const k = 1 + pliegues(sx, sy, sz, 1);
-      agregar(SEMIEJES_X * sx * k, SEMIEJES_Y * sy * k, SEMIEJES_Z * sz * k);
-      colocados++;
-    }
+  /* Contorno: puntos pegados al borde del perfil → silueta nítida */
+  const CZ = 0.05;
+  const CY = 0.2; // centro aproximado del perfil
+  for (let i = 0; i < BORDE.length; i++) {
+    const [bz, by] = BORDE[i];
+    const z = CZ + (bz - CZ) * 0.975 + (azar() - 0.5) * 0.05;
+    const y = CY + (by - CY) * 0.975 + (azar() - 0.5) * 0.05;
+    const F = pliegues(z, y);
+    const br = (0.55 + 0.45 * (0.5 + 0.5 * F)) * surcoLateral(z, y);
+    agregar((azar() < 0.5 ? 1 : -1) * (FISURA + 0.06 + 0.05 * Math.max(0, F)), y, z, 0, regionDe(z), br);
   }
 
-  /* Cerebelo: blob abajo-atrás con folias más finas */
-  for (let n = 0; n < PUNTOS_CEREBELO; n++) {
-    const cosT = azar() * 2 - 1;
-    const sinT = Math.sqrt(1 - cosT * cosT);
-    const phi = azar() * Math.PI * 2;
-    const sx = sinT * Math.cos(phi);
-    const sz = sinT * Math.sin(phi);
-    const k = 1 + pliegues(sx, cosT, sz, 2.6) * 0.8;
-    agregar(0.72 * sx * k, -0.78 + 0.4 * cosT * k, -1.05 + 0.52 * sz * k);
+  /* Relleno: volumen interior con hemisferios abombados y pliegues */
+  let relleno = 0;
+  for (let intento = 0; relleno < N_RELLENO && intento < N_RELLENO * 80; intento++) {
+    const z = -2.0 + azar() * 4.1;
+    const y = -0.95 + azar() * 2.4;
+    if (!dentroPerfil(z, y) || distBorde(z, y) < 0.14) continue;
+    const gordo = Math.min(1, distBorde(z, y) / 0.5);
+    const suave = gordo * gordo * (3 - 2 * gordo); // abombamiento hacia el borde
+    const lado = azar() < 0.5 ? 1 : -1;
+    const F = pliegues(z, y);
+    const xm = FISURA + (ANCHO - FISURA) * suave + 0.07 * F;
+    const br = (0.55 + 0.45 * (0.5 + 0.5 * F)) * surcoLateral(z, y);
+    agregar(lado * xm, y + 0.03 * F, z, 0, regionDe(z), br);
+    relleno++;
   }
 
-  /* Tallo: curva de la base del cerebro hacia abajo-adelante */
+  /* Internos: red neuronal profunda (cuerdas largas entre hemisferios) */
+  let internos = 0;
+  for (let intento = 0; internos < N_INTERIOR && intento < N_INTERIOR * 120; intento++) {
+    const z = -2.0 + azar() * 4.1;
+    const y = -0.95 + azar() * 2.4;
+    if (!dentroPerfil(z, y) || distBorde(z, y) < 0.3) continue;
+    const lado = azar() < 0.5 ? 1 : -1;
+    agregar(lado * (FISURA + azar() * (ANCHO * 0.7 - FISURA)), y, z, 1, regionDe(z), 1);
+    internos++;
+  }
+
+  /* Cerebelo: folias horizontales con vermis central */
+  let cerebelo = 0;
+  for (let intento = 0; cerebelo < PUNTOS_CEREBELO && intento < PUNTOS_CEREBELO * 30; intento++) {
+    const z = CEREBELO.z - CEREBELO.rz + azar() * 2 * CEREBELO.rz;
+    const y = CEREBELO.y - CEREBELO.ry + azar() * 2 * CEREBELO.ry;
+    const rz2 = ((z - CEREBELO.z) / CEREBELO.rz) ** 2 + ((y - CEREBELO.y) / CEREBELO.ry) ** 2;
+    if (rz2 > 1) continue;
+    const lado = azar() < 0.5 ? 1 : -1;
+    const xm = 0.12 + (CEREBELO.ancho - 0.12) * Math.sqrt(Math.max(0, 1 - rz2));
+    if (xm < 0.24) continue; // vermis central
+    const folia = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin((y - CEREBELO.y) * 24));
+    agregar(lado * xm, y, z, 2, 3, folia);
+    cerebelo++;
+  }
+
+  /* Tallo: cadena descendente bajo el cerebro */
   for (let n = 0; n < PUNTOS_TALLO; n++) {
     const t = n / (PUNTOS_TALLO - 1);
-    agregar(0.05 * Math.sin(n * 2.4), -0.55 - 1.07 * t, -0.28 + 0.5 * t * t);
+    agregar(0.05 * Math.sin(n * 1.9), -0.7 - 1.15 * t, -0.45 + 0.28 * t * t, 3, 4, 0.9);
   }
 
   return puntos;
 }
 
-/* Aristas kNN: cada nodo conecta con sus K vecinos más cercanos */
-function construirAristas(puntos: PuntoRed[]): [number, number][] {
-  const aristas: [number, number][] = [];
+/* Aristas: kNN cortos en superficie y cerebelo, cuerdas largas para los
+   nodos internos (red neuronal interna visible) y cadena en el tallo.
+   Cada arista se etiqueta con una región para sesgar las señales. */
+function construirAristas(puntos: PuntoRed[]): {
+  aristas: [number, number, number][]; // [i, j, interna?]
+  porRegion: number[][]; // índices de arista por región (punto medio)
+} {
+  const aristas: [number, number, number][] = [];
+  const porRegion: number[][] = [[], [], [], [], []];
   const vistos = new Set<number>();
-  for (let i = 0; i < puntos.length; i++) {
-    const candidatas: { j: number; d: number }[] = [];
+  const enlazar = (i: number, j: number): void => {
+    const clave = i < j ? i * 10000 + j : j * 10000 + i;
+    if (vistos.has(clave)) return;
+    vistos.add(clave);
+    const interna = puntos[i].tipo === 1 || puntos[j].tipo === 1 ? 1 : 0;
+    aristas.push(i < j ? [i, j, interna] : [j, i, interna]);
+  };
+  const vecinos = (i: number, tope: number, filtrarCerebelo: boolean): { j: number; d: number }[] => {
+    const cand: { j: number; d: number }[] = [];
     for (let j = 0; j < puntos.length; j++) {
-      if (j === i) continue;
+      if (j === i || puntos[j].tipo === 3) continue; // el tallo se enlaza por cadena
+      if (filtrarCerebelo && (puntos[i].tipo === 2) !== (puntos[j].tipo === 2)) continue;
       const d = puntos[i].posicion.distanceTo(puntos[j].posicion);
-      if (d <= DIST_MAX_ARISTA) candidatas.push({ j, d });
+      if (d <= tope) cand.push({ j, d });
     }
-    candidatas.sort((a, b) => a.d - b.d);
-    for (let n = 0; n < Math.min(K_VECINOS, candidatas.length); n++) {
-      const j = candidatas[n].j;
-      const clave = i < j ? i * 10000 + j : j * 10000 + i;
-      if (vistos.has(clave)) continue;
-      vistos.add(clave);
-      aristas.push(i < j ? [i, j] : [j, i]);
-    }
+    cand.sort((a, b) => a.d - b.d);
+    return cand;
+  };
+  /* Superficie y cerebelo: K vecinos cortos */
+  for (let i = 0; i < puntos.length; i++) {
+    const tipo = puntos[i].tipo;
+    if (tipo === 1 || tipo === 3) continue;
+    const cand = vecinos(i, tipo === 2 ? DIST_CER_ARISTA : DIST_SUP_ARISTA, true);
+    for (let n = 0; n < Math.min(K_VECINOS, cand.length); n++) enlazar(i, cand[n].j);
   }
-  return aristas;
+  /* Internos: cuerdas largas hacia sus vecinos */
+  for (let i = 0; i < puntos.length; i++) {
+    if (puntos[i].tipo !== 1) continue;
+    const cand = vecinos(i, DIST_INT_ARISTA, false);
+    for (let n = 0; n < Math.min(K_INTERNOS, cand.length); n++) enlazar(i, cand[n].j);
+  }
+  /* Tallo: cadena + enlace con el punto más cercano de la red */
+  const tallos: number[] = [];
+  puntos.forEach((p, i) => p.tipo === 3 && tallos.push(i));
+  for (let n = 0; n < tallos.length - 1; n++) enlazar(tallos[n], tallos[n + 1]);
+  for (const i of tallos) {
+    const cand = vecinos(i, DIST_TALLO_ARISTA, false);
+    if (cand.length) enlazar(i, cand[0].j);
+  }
+  /* Buckets por región (punto medio) para sesgar las señales */
+  const mid = new THREE.Vector3();
+  aristas.forEach(([a, b], e) => {
+    mid.addVectors(puntos[a].posicion, puntos[b].posicion).multiplyScalar(0.5);
+    let region: number;
+    if (puntos[a].tipo === 3 && puntos[b].tipo === 3) region = 4;
+    else if (puntos[a].tipo === 2 && puntos[b].tipo === 2) region = 3;
+    else region = regionDe(mid.z);
+    porRegion[region].push(e);
+  });
+  return { aristas, porRegion };
 }
 
 /* Crea el motor completo sobre un <canvas> ya presente en el DOM.
@@ -175,10 +333,10 @@ export function crearMotor(
 
   /* ── Geometría del cerebro ── */
   const puntos = construirPuntos();
-  const aristas = construirAristas(puntos);
+  const { aristas, porRegion } = construirAristas(puntos);
 
   /* Nodos: icosaedros instancados, color teal→ámbar por tono y fase */
-  const geoNodo = new THREE.IcosahedronGeometry(0.16, 1);
+  const geoNodo = new THREE.IcosahedronGeometry(0.09, 1);
   const matNodo = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.95 });
   const nodos = new THREE.InstancedMesh(geoNodo, matNodo, puntos.length);
   nodos.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -199,20 +357,40 @@ export function crearMotor(
   nodos.instanceMatrix.needsUpdate = true;
   if (nodos.instanceColor) nodos.instanceColor.needsUpdate = true;
 
-  /* Aristas: un único LineSegments con aditivo sutil */
+  /* Aristas: un único LineSegments con colores por vértice.
+     Superficie/cerebelo/tallo en teal, cuerdas internas en ámbar;
+     el brillo de cada vértice sigue al de su nodo extremo. */
   const bufAristas = new Float32Array(aristas.length * 6);
+  const tinteArista = new Float32Array(aristas.length * 6); // color base por vértice
+  const bufColorArista = new Float32Array(aristas.length * 6); // modulado por fotograma
+  const brilloNodo = new Float32Array(puntos.length); // brillo por nodo, reutilizado
   for (let i = 0; i < aristas.length; i++) {
-    const [a, b] = aristas[i];
+    const [a, b, interna] = aristas[i];
     const pa = puntos[a].posicion;
     const pb = puntos[b].posicion;
     bufAristas.set([pa.x, pa.y, pa.z, pb.x, pb.y, pb.z], i * 6);
+    tmpColor.set(interna ? COLOR_AMBAR : COLOR_ACENTO);
+    for (let v = 0; v < 2; v++) {
+      const off = i * 6 + v * 3;
+      tinteArista[off] = tmpColor.r;
+      tinteArista[off + 1] = tmpColor.g;
+      tinteArista[off + 2] = tmpColor.b;
+      bufColorArista[off] = tmpColor.r * PISO_BRILLO;
+      bufColorArista[off + 1] = tmpColor.g * PISO_BRILLO;
+      bufColorArista[off + 2] = tmpColor.b * PISO_BRILLO;
+    }
   }
   const geoArista = new THREE.BufferGeometry();
-  geoArista.setAttribute('position', new THREE.BufferAttribute(bufAristas, 3));
+  const attrPosArista = new THREE.BufferAttribute(bufAristas, 3);
+  attrPosArista.setUsage(THREE.DynamicDrawUsage);
+  geoArista.setAttribute('position', attrPosArista);
+  const attrColorArista = new THREE.BufferAttribute(bufColorArista, 3);
+  attrColorArista.setUsage(THREE.DynamicDrawUsage);
+  geoArista.setAttribute('color', attrColorArista);
   const matArista = new THREE.LineBasicMaterial({
-    color: COLOR_ACENTO,
+    vertexColors: true,
     transparent: true,
-    opacity: 0.1,
+    opacity: 0.3,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
@@ -237,7 +415,7 @@ export function crearMotor(
   geoSenal.setAttribute('position', new THREE.BufferAttribute(bufSenal, 3));
   geoSenal.setAttribute('color', new THREE.BufferAttribute(bufColorSenal, 3));
   const matSenal = new THREE.PointsMaterial({
-    size: 0.26,
+    size: 0.16,
     vertexColors: true,
     transparent: true,
     opacity: 0.9,
@@ -252,27 +430,18 @@ export function crearMotor(
   red.add(nodos, mallaAristas, mallaSenal);
   escena.add(red);
 
-  /* ── Órbita de la cámara alrededor del cerebro (guiada por scroll) ──
-     Curva cerrada: el scroll recorre una órbita completa sin costuras. */
-  const rutaCamara = new THREE.CatmullRomCurve3(
-    [
-      new THREE.Vector3(0, 0.9, 9.6), // frente, lejano (hero)
-      new THREE.Vector3(4.6, 1.5, 5.8), // barrido a la derecha
-      new THREE.Vector3(6.2, 0.2, -0.8), // perfil derecho, cerca
-      new THREE.Vector3(3.2, -0.9, -5.8), // detrás-derecha
-      new THREE.Vector3(-3.6, 0.6, -5.4), // detrás-izquierda
-      new THREE.Vector3(-5.6, 1.3, 0.6), // perfil izquierdo
-      new THREE.Vector3(-3.0, 0.4, 4.6), // cierre: frente-izquierda, más cerca
-    ],
-    true
-  );
-  const puntoRuta = new THREE.Vector3();
+  /* Posiciones vivas de cada nodo: base + desplazamiento regional por scroll */
+  const posActual = puntos.map((p) => p.posicion.clone());
+
+  /* La cámara se ancla de perfil (ver actualizarFotograma): un cerebro solo
+     se reconoce de lado, así que ya no hay órbita completa. */
   const tmpVector = new THREE.Vector3();
 
   /* ── Post-proceso: bloom + salida ── */
   const composer = new EffectComposer(renderer);
   composer.addPass(new RenderPass(escena, camara));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.9, 0.65, 0.2);
+  // Umbral alto: solo resplandece lo realmente activado, no todo el mapa
+  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.38, 0.42, 0.55);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
 
@@ -301,28 +470,67 @@ export function crearMotor(
     // El progreso persigue al objetivo con una inercia suave
     progreso += (objetivoProgreso - progreso) * Math.min(1, dt * 4);
 
-    // Rotación global muy lenta de la red
-    red.rotation.y = tiempoAcumulado * 0.05;
-    red.rotation.x = Math.sin(tiempoAcumulado * 0.11) * 0.08;
+    // Vaivén alrededor del perfil + inclinación guiada por el scroll:
+    // la silueta nunca deja de leerse como cerebro, pero el conjunto se mueve
+    red.rotation.y = Math.sin(tiempoAcumulado * 0.06) * 0.09 + progreso * 0.4;
+    red.rotation.x = Math.sin(tiempoAcumulado * 0.11) * 0.04 - progreso * 0.16;
+    red.rotation.z = Math.sin(tiempoAcumulado * 0.045) * 0.03 - progreso * 0.1;
+    red.position.y = Math.sin(tiempoAcumulado * 0.08) * 0.06 - progreso * 0.22;
 
-    // Onda de brillo viajera según el scroll (frente → fondo)
-    const centroOnda = 1 - 2 * progreso;
-    const largoOnda = SEMIEJES_Z * 1.3;
+    /* Activación regional: el scroll enciende regiones anatómicas en secuencia
+       (frontal → parietal → occipital → cerebelo → tallo), con solapes suaves */
+    const activacionRegion = [0, 0, 0, 0, 0];
+    let dominante = 0;
+    for (let r = 0; r < 5; r++) {
+      const d = progreso - CENTROS_ACTIVACION[r];
+      activacionRegion[r] = Math.exp(-(d * d) / (2 * SIGMA_REGION * SIGMA_REGION));
+      if (activacionRegion[r] > activacionRegion[dominante]) dominante = r;
+    }
 
     for (let i = 0; i < puntos.length; i++) {
       const p = puntos[i];
-      // Pulso individual por fase
+      const act = activacionRegion[p.region];
+      // La región activada se desplaza en su dirección anatómica
+      const pa = posActual[i];
+      pa.copy(p.posicion).addScaledVector(DIR_VECTOR[p.region], AMPL_MOVIMIENTO * act);
+      // Pulso individual por fase + agrandamiento de la región activa
       const pulso = 1 + 0.22 * Math.sin(tiempoAcumulado * 2 + p.fase * 3);
-      tmpMatriz.compose(p.posicion, cuaternion, vecEscala.set(pulso, pulso, pulso));
+      const escala = pulso * (1 + ESCALA_ACTIVADA * act);
+      tmpMatriz.compose(pa, cuaternion, vecEscala.set(escala, escala, escala));
       nodos.setMatrixAt(i, tmpMatriz);
-      // La onda barre el cerebro; PISO_BRILLO evita que los nodos se pierdan
-      const dOnda = p.posicion.z / largoOnda - centroOnda;
-      const brillo = PISO_BRILLO + 0.95 * Math.exp(-dOnda * dOnda * 2.2);
+      // La región activa se realza; PISO_BRILLO evita que los nodos se pierdan.
+      // El pliegue base oscurece los surcos incluso en reposo.
+      const brillo = (PISO_BRILLO + AMPL_BRILLO * act) * (0.5 + 0.5 * p.brillo);
+      brilloNodo[i] = brillo;
       colorBaseNodo(p, tmpColor).multiplyScalar(brillo);
       nodos.setColorAt(i, tmpColor);
     }
     nodos.instanceMatrix.needsUpdate = true;
     if (nodos.instanceColor) nodos.instanceColor.needsUpdate = true;
+
+    // Las cuerdas siguen a sus nodos desplazados; el brillo sigue a los extremos
+    for (let e = 0; e < aristas.length; e++) {
+      const [a, b] = aristas[e];
+      const off = e * 6;
+      const pa = posActual[a];
+      const pb = posActual[b];
+      bufAristas[off] = pa.x;
+      bufAristas[off + 1] = pa.y;
+      bufAristas[off + 2] = pa.z;
+      bufAristas[off + 3] = pb.x;
+      bufAristas[off + 4] = pb.y;
+      bufAristas[off + 5] = pb.z;
+      const ba = brilloNodo[a];
+      const bb = brilloNodo[b];
+      bufColorArista[off] = tinteArista[off] * ba;
+      bufColorArista[off + 1] = tinteArista[off + 1] * ba;
+      bufColorArista[off + 2] = tinteArista[off + 2] * ba;
+      bufColorArista[off + 3] = tinteArista[off + 3] * bb;
+      bufColorArista[off + 4] = tinteArista[off + 4] * bb;
+      bufColorArista[off + 5] = tinteArista[off + 5] * bb;
+    }
+    attrPosArista.needsUpdate = true;
+    attrColorArista.needsUpdate = true;
 
     // Señales viajeras recorriendo aristas
     for (let s = 0; s < senales.length; s++) {
@@ -330,25 +538,30 @@ export function crearMotor(
       sen.t += dt * sen.velocidad;
       if (sen.t >= 1) {
         sen.t -= 1;
-        sen.tramo = Math.floor(Math.random() * aristas.length);
+        // La mayoría de señales se disparan en la región activa del scroll
+        const bucket = porRegion[dominante];
+        sen.tramo =
+          bucket.length > 0 && Math.random() < 0.65
+            ? bucket[Math.floor(Math.random() * bucket.length)]
+            : Math.floor(Math.random() * aristas.length);
       }
       const [a, b] = aristas[sen.tramo];
-      tmpVector.lerpVectors(puntos[a].posicion, puntos[b].posicion, sen.t);
+      tmpVector.lerpVectors(posActual[a], posActual[b], sen.t);
       bufSenal[s * 3] = tmpVector.x;
       bufSenal[s * 3 + 1] = tmpVector.y;
       bufSenal[s * 3 + 2] = tmpVector.z;
     }
     (geoSenal.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
 
-    // Cámara sobre la órbita, con parallax del puntero; mirada al cerebro
-    rutaCamara.getPoint(progreso, puntoRuta);
+    // Cámara anclada de perfil: desliza suavemente a lo largo del eje largo
+    // (frente → occipital) con una respiración lenta, sin abandonar el lado.
     const parallax = movimientoReducido ? 0 : 1;
     camara.position.set(
-      puntoRuta.x + punteroX * 1.1 * parallax,
-      puntoRuta.y - punteroY * 0.8 * parallax,
-      puntoRuta.z
+      6.6 + Math.sin(tiempoAcumulado * 0.07) * 0.45 + punteroX * 0.9 * parallax,
+      0.55 - progreso * 0.3 + Math.sin(tiempoAcumulado * 0.05) * 0.22 - punteroY * 0.7 * parallax,
+      1.7 - progreso * 2.6
     );
-    camara.lookAt(0, -0.1, 0);
+    camara.lookAt(0, -0.18 - progreso * 0.15, 0);
   }
 
   /* ── Fotograma estático (movimiento reducido) ──
