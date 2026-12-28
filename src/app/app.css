@@ -1,0 +1,101 @@
+/* Chrome del shell: canvas de fondo y cabecera.
+   El resto de estilos de página viven en styles.css (global). */
+
+canvas[capaNeural] {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  z-index: 0;
+}
+
+main {
+  position: relative;
+  z-index: 1;
+}
+
+.kpucha-header {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  background: linear-gradient(180deg, rgba(7, 8, 13, 0.92) 0%, rgba(7, 8, 13, 0.72) 70%, transparent 100%);
+  backdrop-filter: blur(8px);
+}
+
+.kpucha-nav {
+  max-width: var(--ancho-max);
+  margin-inline: auto;
+  padding: 1rem var(--gutter);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.kpucha-marca {
+  font-family: var(--fuente-display);
+  font-weight: 700;
+  font-size: 1.125rem;
+  letter-spacing: -0.02em;
+  color: var(--texto);
+}
+
+.kpucha-marca:hover {
+  text-decoration: none;
+  color: var(--acento);
+}
+
+.kpucha-punto {
+  color: var(--acento);
+}
+
+.kpucha-enlaces {
+  display: flex;
+  gap: clamp(0.75rem, 3vw, 2rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: var(--fuente-mono);
+  font-size: 0.875rem;
+}
+
+.kpucha-enlaces a {
+  color: var(--texto-suave);
+}
+
+.kpucha-enlaces a:hover {
+  color: var(--texto);
+  text-decoration: none;
+}
+
+.kpucha-footer {
+  position: relative;
+  z-index: 1;
+  max-width: var(--ancho-max);
+  margin-inline: auto;
+  padding: 2.5rem var(--gutter) 3rem;
+  border-top: 1px solid var(--pelo);
+  font-family: var(--fuente-mono);
+  font-size: 0.8125rem;
+  color: var(--texto-suave);
+}
+
+.kpucha-footer p {
+  margin: 0.25rem 0;
+}
+
+.kpucha-footer-meta a {
+  color: var(--acento);
+}
+
+@media (max-width: 40rem) {
+  .kpucha-nav {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+  }
+}

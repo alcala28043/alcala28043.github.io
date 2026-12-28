@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Redirigiendo…</title>
+    <script>
+      // GitHub Pages no tiene fallback de SPA: cualquier ruta desconocida
+      // sirve este archivo. /blog* se redirige al blog externo; el resto
+      // vuelve a la portada.
+      (function () {
+        var ruta = window.location.pathname;
+        var destino;
+        if (ruta.indexOf('/blog') === 0) {
+          destino =
+            'https://blog.kpucha.dev' +
+            ruta.slice('/blog'.length) +
+            window.location.search +
+            window.location.hash;
+        } else {
+          destino = '/';
+        }
+        window.location.replace(destino);
+      })();
+    </script>
+  </head>
+  <body>
+    <p>Redirigiendo a <a href="/">kpucha.dev</a>…</p>
+  </body>
+</html>
