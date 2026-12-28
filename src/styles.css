@@ -37,6 +37,14 @@ html {
   html {
     scroll-behavior: auto;
   }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 body {
@@ -81,6 +89,8 @@ button:focus-visible {
 }
 
 .kpucha-kickstart {
+  position: relative;
+  padding-left: 1.25rem;
   font-family: var(--fuente-mono);
   font-size: 0.8125rem;
   font-weight: 500;
@@ -89,12 +99,42 @@ button:focus-visible {
   margin: 0 0 1rem;
 }
 
+/* Nodo de constelación junto al kicker: la firma del sitio, en miniatura */
+.kpucha-kickstart::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--acento);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--acento) 70%, transparent);
+}
+
 .kpucha-titulo {
+  position: relative;
+  padding-left: 1.5rem;
   font-size: clamp(1.75rem, 4vw, 2.75rem);
   font-weight: 700;
   line-height: 1.15;
   letter-spacing: -0.01em;
   margin: 0 0 1.5rem;
+}
+
+/* Nodo ámbar para los títulos de sección: contrapunto cálido al kicker */
+.kpucha-titulo::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 50%;
+  background: var(--ambar);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--ambar) 65%, transparent);
 }
 
 /* Texto sobre la capa 3D: sombra suave que garantiza legibilidad
@@ -120,23 +160,67 @@ button:focus-visible {
 }
 
 .kpucha-hero-titulo {
-  font-size: clamp(2.5rem, 8vw, 4.5rem);
+  font-size: clamp(2.25rem, 5.5vw, 4rem);
   font-weight: 700;
   line-height: 1.05;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.035em;
   margin: 0 0 1.25rem;
 }
 
-/* «pulsan» en el hero: acento con halo suave (firma visual del sitio) */
+/* «pulsan» en el hero: acento que respira — halo animado + hilo de pulso
+   debajo (firma visual del sitio, la constelación hecha tipografía) */
 .kpucha-hero-titulo em {
+  position: relative;
   font-style: normal;
   color: var(--acento);
   text-shadow: 0 0 28px color-mix(in srgb, var(--acento) 45%, transparent);
+  animation: kpucha-brillo 3.2s ease-in-out infinite;
+}
+
+.kpucha-hero-titulo em::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: -0.08em;
+  width: 100%;
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--acento) 90%,
+    transparent
+  );
+  animation: kpucha-pulso-linea 3.2s ease-in-out infinite;
+}
+
+@keyframes kpucha-brillo {
+  0%,
+  100% {
+    text-shadow: 0 0 28px color-mix(in srgb, var(--acento) 45%, transparent);
+  }
+  50% {
+    text-shadow:
+      0 0 44px color-mix(in srgb, var(--acento) 80%, transparent),
+      0 0 14px color-mix(in srgb, var(--acento) 55%, transparent);
+  }
+}
+
+@keyframes kpucha-pulso-linea {
+  0%,
+  100% {
+    transform: scaleX(0.35);
+    opacity: 0.5;
+  }
+  50% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
 }
 
 .kpucha-hero-entrada {
   max-width: 42rem;
-  font-size: clamp(1.0625rem, 2vw, 1.25rem);
+  font-size: clamp(1.125rem, 2.25vw, 1.375rem);
   color: var(--texto-suave);
   margin: 0 0 2.25rem;
 }
@@ -209,13 +293,39 @@ button:focus-visible {
 }
 
 .kpucha-herramientas li {
+  position: relative;
   font-family: var(--fuente-mono);
   font-size: 0.8125rem;
   color: var(--acento);
   background: color-mix(in srgb, var(--acento) 10%, transparent);
   border: 1px solid color-mix(in srgb, var(--acento) 30%, transparent);
   border-radius: 999px;
-  padding: 0.35rem 0.85rem;
+  padding: 0.35rem 0.85rem 0.35rem 1.5rem;
+  transition:
+    box-shadow 0.2s ease,
+    border-color 0.2s ease,
+    transform 0.2s ease;
+}
+
+.kpucha-herramientas li::before {
+  content: '';
+  position: absolute;
+  left: 0.65rem;
+  top: 50%;
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 50%;
+  background: var(--acento);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--acento) 80%, transparent);
+  transform: translateY(-50%);
+}
+
+.kpucha-herramientas li:hover {
+  border-color: color-mix(in srgb, var(--acento) 60%, transparent);
+  box-shadow:
+    0 0 18px color-mix(in srgb, var(--acento) 35%, transparent),
+    inset 0 0 12px color-mix(in srgb, var(--acento) 12%, transparent);
+  transform: translateY(-1px);
 }
 
 /* --- Proyectos --- */
@@ -232,7 +342,7 @@ button:focus-visible {
   display: block;
   height: 100%;
   padding: 1.5rem;
-  background: color-mix(in srgb, var(--bg-elevada) 92%, transparent);
+  background: color-mix(in srgb, var(--bg-elevada) 55%, transparent);
   border: 1px solid var(--pelo);
   border-radius: 1rem;
   backdrop-filter: blur(10px);
@@ -244,6 +354,68 @@ button:focus-visible {
   text-decoration: none;
   transform: translateY(-3px);
   border-color: color-mix(in srgb, var(--acento) 50%, var(--pelo));
+}
+
+/* Tarjeta única del hero: todo el bloque vive en un panel de vidrio y la
+   constelación se lee a través de él. Sin elevación al hover — el hero es
+   escenario, no botón; solo «respira» el borde en acento. */
+.kpucha-hero-tarjeta {
+  max-width: min(62rem, 100%);
+  height: auto;
+  padding: clamp(2rem, 4vw, 3.5rem);
+}
+
+.kpucha-hero-tarjeta:hover {
+  transform: none;
+  border-color: color-mix(in srgb, var(--acento) 35%, var(--pelo));
+}
+
+/* Dentro del vidrio el contraste ya está resuelto: sin sombra de texto
+   (el resplandor del <em> del título se mantiene intacto) */
+.kpucha-hero-tarjeta .kpucha-kickstart,
+.kpucha-hero-tarjeta .kpucha-hero-entrada {
+  text-shadow: none;
+}
+
+/* Tarjeta de sección: el mismo patrón que el hero — kicker, título y
+   contenido comparten un único panel de vidrio (Sobre mí, Proyectos) */
+.kpucha-seccion-tarjeta {
+  height: auto;
+  padding: clamp(2rem, 4vw, 3rem);
+}
+
+.kpucha-seccion-tarjeta:hover {
+  transform: none;
+  border-color: color-mix(in srgb, var(--acento) 35%, var(--pelo));
+}
+
+.kpucha-seccion-tarjeta .kpucha-kickstart,
+.kpucha-seccion-tarjeta .kpucha-titulo,
+.kpucha-seccion-tarjeta .kpucha-sobre-mi-texto,
+.kpucha-seccion-tarjeta .kpucha-escritos a {
+  text-shadow: none;
+}
+
+/* Tarjetas anidadas de proyectos: vidrio más sobrio dentro del panel —
+   fondo más oscuro y sin blur extra para no apilar dos cristales */
+.kpucha-seccion-tarjeta .kpucha-tarjeta {
+  background: color-mix(in srgb, var(--bg) 45%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Tarjeta de texto: misma receta de vidrio, sin elevación al pasar el ratón */
+.kpucha-tarjeta-texto {
+  padding: 1.5rem;
+  background: color-mix(in srgb, var(--bg-elevada) 55%, transparent);
+  border: 1px solid var(--pelo);
+  border-radius: 1rem;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.kpucha-tarjeta-texto p:last-child {
+  margin-bottom: 0;
 }
 
 .kpucha-tarjeta h3 {
@@ -268,27 +440,66 @@ button:focus-visible {
 .kpucha-escritos {
   list-style: none;
   padding: 0;
-  margin: 0 0 2rem;
-  border-top: 1px solid var(--pelo);
+  margin: 0;
 }
 
 .kpucha-escritos li {
+  position: relative;
   border-bottom: 1px solid var(--pelo);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+/* Glass-echo: al pasar el cursor la entrada gana un fondo tenue de
+   tarjeta (versión reducida de la receta .kpucha-tarjeta) */
+.kpucha-escritos li:hover {
+  background: color-mix(in srgb, var(--bg-elevada) 85%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--acento) 40%, var(--pelo));
+}
+
+/* Nodo de constelación: la «estrella» de acento que se enciende al hover */
+.kpucha-escritos li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--acento);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--acento) 60%, transparent);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity 0.15s ease;
+}
+
+.kpucha-escritos li:hover::before {
+  opacity: 1;
 }
 
 .kpucha-escritos a {
   display: block;
-  padding: 1rem 0.25rem;
+  padding: 1rem 0.75rem 0.25rem;
   color: var(--texto);
-  transition: color 0.15s ease, padding-left 0.15s ease;
+  transition: color 0.15s ease;
 }
 
 .kpucha-escritos a:hover {
   color: var(--acento);
   text-decoration: none;
-  padding-left: 0.75rem;
 }
 
-.kpucha-blog-cta {
+/* Meta en crudo: subtítulo mono (descripción · fecha), telemetría del nodo */
+.kpucha-escritos li span {
+  display: block;
+  padding: 0 0.75rem 1rem;
+  font-family: var(--fuente-mono);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--texto-suave);
+}
+
+/* Especificidad (0,2,0) para ganar a `.kpucha-tarjeta p` (0,1,1),
+   que resetea margin-top con el shorthand `margin: 0 0 1rem`. */
+.kpucha-seccion-tarjeta .kpucha-blog-cta {
   margin-top: 1.5rem;
 }

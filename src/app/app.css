@@ -79,9 +79,28 @@ main {
   margin-inline: auto;
   padding: 2.5rem var(--gutter) 3rem;
   border-top: 1px solid var(--pelo);
+  background: color-mix(in srgb, var(--bg-elevada) 92%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   font-family: var(--fuente-mono);
   font-size: 0.8125rem;
   color: var(--texto-suave);
+}
+
+/* eco de tarjeta en el pie: hilo de pulso sobre el borde superior —
+   misma firma que el hero, centrado con left/right (sin transform
+   para no pelear con el scaleX de la animación) */
+.kpucha-footer::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--acento) 90%, transparent);
+  animation: kpucha-pulso-linea 3.2s ease-in-out infinite;
+  pointer-events: none;
 }
 
 .kpucha-footer p {
