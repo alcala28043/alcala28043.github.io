@@ -5,23 +5,24 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 
-/* Paleta "noche y pulso": corteza cálida sobre fondo noche, acento teal */
-const COLOR_FONDO = 0x07080d;
-const COLOR_ACENTO = '#46e8c2';
-const COLOR_AMBAR = '#ffb054';
-const COLOR_CORTEZA = 0xc97e4a;
-const COLOR_CEREBELO = 0xb06a3a;
-const COLOR_TALLO = 0x9c5f33;
-const COLOR_LUZ_CLAVE = 0xffe0b0;
-const COLOR_LUZ_RIM = 0x46e8c2;
+/* Paleta "obsidiana y oro" (imagen de referencia): masa de vidrio oscuro,
+   red neural dorada, rim blanco-azulado frío en las crestas de los giros */
+const COLOR_FONDO = 0x06070c;
+const COLOR_CORTEZA = 0x232836;
+const COLOR_CEREBELO = 0x1f2430;
+const COLOR_TALLO = 0x1d222d;
+const COLOR_ORO = '#ffb85c';
+const COLOR_ORO_CLARO = '#ffe9c4';
 
 /* Geometría de la corteza */
 const DETALLE_CORTEZA = 48; // subdivisiones del icosaedro base
 const DETALLE_CEREBELO = 26;
-const RX = 0.78; // semiejes del elipsoide base
-const RY = 0.92;
-const RZ = 1.06;
-const AMPL_PLIEGUE = 0.075; // relieve de giros y surcos
+/* Macro-forma del cerebro: unión suave (SDF) de elipsoides.
+   El cerebro es alargado en Z; los temporales dan la estantería inferior. */
+const CEREBRO = { cy: 0.02, cz: -0.05, rx: 0.68, ry: 0.8, rz: 1.02 };
+const TEMPORAL = { cx: 0.42, cy: -0.4, cz: 0.22, rx: 0.28, ry: 0.26, rz: 0.52 };
+const K_UNION = 0.14; // suavizado de la unión cerebrum↔temporal
+const AMPL_PLIEGUE = 0.1; // relieve de giros bulbosos y surcos profundos
 const SEMILLA = 20261228; // PRNG determinista: misma forma en cada carga
 
 /* Capa neural (partículas sobre la corteza) */
@@ -35,12 +36,12 @@ const TAM_SENAL = 0.09;
 /* Movimiento regional: estirado orgánico + escala al activarse */
 const AMPL_MOVIMIENTO = 0.35;
 const ESCALA_EXTRA = 0.06;
-const PISO_NODO = 0.3; // los nodos nunca se apagan del todo
+const PISO_NODO = 0.42; // los nodos nunca se apagan del todo
 const AMPL_NODO = 1.25;
 
 /* Activación regional por scroll: frontal → parietal → occipital → cerebelo → tallo */
-const SIGMA_REGION = 0.13;
-const CENTROS_ACTIVACION = [0.1, 0.36, 0.62, 0.88, 0.97];
+const SIGMA_REGION = 0.11;
+const CENTROS_ACTIVACION = [0.16, 0.38, 0.6, 0.82, 0.97];
 const DIR_REGION: [number, number, number][] = [
   [0, 0.1, 0.3], [0, 0.3, 0], [0, 0.05, -0.3], [0, -0.22, -0.18], [0, -0.3, 0],
 ];
@@ -133,12 +134,20 @@ function suavidad(a: number, b: number, t: number): number {
   return k * k * (3 - 2 * k);
 }
 
-/* ── Campo de pliegues: mesetas tanh → giros redondeados,
-   transiciones rápidas → surcos profundos (aspecto de laberinto) ── */
+/* ── Campo de pliegues: mesetas tanh → giros redondos y bulbosos
+   (como la imagen de referencia), transiciones rápidas → surcos profundos.
+   La deformación del dominio (warp) hace que los giros serpenteen en vez
+   de quedar como bolas apelmazadas. ── */
 function pliegues(x: number, y: number, z: number): number {
-  const n1 = fbm3(x * 1.8, y * 1.8, z * 1.8, 3);
-  const n2 = fbm3(x * 4.1 + 11.3, y * 4.1 + 7.1, z * 4.1 + 3.7, 2);
-  return 0.72 * Math.tanh(3.6 * n1) + 0.28 * Math.tanh(5.4 * n2);
+  // Base de baja frecuencia: celdas grandes → pliegues bulbosos
+  const n1 = fbm3(x * 1.35 + 3.1, y * 1.5 + 1.7, z * 1.35, 2);
+  // Warp suave del dominio: los giros se enroscan sin perder redondez
+  const wx = ruido3(x * 2.4 + 7.7, y * 2.4, z * 2.4);
+  const wy = ruido3(x * 2.4, y * 2.4 + 2.9, z * 2.4);
+  const wz = ruido3(x * 2.4, y * 2.4, z * 2.4 + 5.3);
+  // Detalle medio para la textura fina de la superficie
+  const n2 = fbm3((x + 0.3 * wx) * 3.0 + 11.3, (y + 0.3 * wy) * 3.3 + 7.1, (z + 0.3 * wz) * 3.0 + 3.7, 2);
+  return 0.82 * Math.tanh(4.2 * n1) + 0.18 * Math.tanh(4.6 * n2);
 }
 
 /* Pesos regionales suaves según la posición (corteza, tipo 0) */
@@ -158,33 +167,83 @@ function soldar(geo: THREE.BufferGeometry): THREE.BufferGeometry {
   return mergeVertices(geo, 1e-4);
 }
 
-/* Corteza: elipsoide con pliegues y fisura longitudinal sutil */
+/* ── SDF del macro-perfil: elipsoide cerebral + dos lóbulos temporales ── */
+function sdfElipsoide(
+  x: number, y: number, z: number,
+  cx: number, cy: number, cz: number,
+  rx: number, ry: number, rz: number
+): number {
+  const px = (x - cx) / rx, py = (y - cy) / ry, pz = (z - cz) / rz;
+  const k0 = Math.hypot(px, py, pz);
+  if (k0 < 1e-6) return -Math.min(rx, ry, rz);
+  const k1 = Math.hypot(px / rx, py / ry, pz / rz);
+  return (k0 * (k0 - 1)) / k1;
+}
+
+function smin(a: number, b: number, k: number): number {
+  const h = Math.max(0, k - Math.abs(a - b)) / k;
+  return Math.min(a, b) - h * h * k * 0.25;
+}
+
+function sdfCorteza(x: number, y: number, z: number): number {
+  const c = sdfElipsoide(x, y, z, 0, CEREBRO.cy, CEREBRO.cz, CEREBRO.rx, CEREBRO.ry, CEREBRO.rz);
+  const t = sdfElipsoide(Math.abs(x), y, z, TEMPORAL.cx, TEMPORAL.cy, TEMPORAL.cz, TEMPORAL.rx, TEMPORAL.ry, TEMPORAL.rz);
+  return smin(c, t, K_UNION);
+}
+
+/* Rayo desde el origen + bisección hasta la superficie del SDF.
+   Devuelve punto base y normal (gradiente central del SDF). */
+function superficieCorteza(dx: number, dy: number, dz: number): {
+  px: number; py: number; pz: number; nx: number; ny: number; nz: number; f: number;
+} {
+  let tIn = 0;
+  let hit = -1;
+  for (let t = 0.02; t <= 1.7; t += 0.035) {
+    if (sdfCorteza(dx * t, dy * t, dz * t) < 0) tIn = t;
+    else if (tIn > 0) { hit = t; break; }
+  }
+  if (hit < 0) hit = tIn;
+  let a = Math.max(0.02, hit - 0.04), b = hit;
+  for (let i = 0; i < 14; i++) {
+    const m = (a + b) / 2;
+    if (sdfCorteza(dx * m, dy * m, dz * m) < 0) a = m; else b = m;
+  }
+  const t = (a + b) / 2;
+  const px = dx * t, py = dy * t, pz = dz * t;
+  const h = 0.0025;
+  let nx = sdfCorteza(px + h, py, pz) - sdfCorteza(px - h, py, pz);
+  let ny = sdfCorteza(px, py + h, pz) - sdfCorteza(px, py - h, pz);
+  let nz = sdfCorteza(px, py, pz + h) - sdfCorteza(px, py, pz - h);
+  const ln = Math.hypot(nx, ny, nz) || 1;
+  return { px, py, pz, nx: nx / ln, ny: ny / ln, nz: nz / ln, f: pliegues(px, py, pz) };
+}
+
+/* Corteza: superficie trazada por ray-casting sobre el SDF (macro-forma
+   real: cerebro alargado + estantería temporal) con pliegues y fisura */
 function construirCorteza(): THREE.BufferGeometry {
   const geo = soldar(new THREE.IcosahedronGeometry(1, DETALLE_CORTEZA));
   const pos = geo.getAttribute('position') as THREE.BufferAttribute;
   const n = pos.count;
   const ocl = new Float32Array(n);
   const tipo = new Float32Array(n);
+  const oro = new Float32Array(n);
   const v = new THREE.Vector3();
   for (let i = 0; i < n; i++) {
     v.fromBufferAttribute(pos, i);
     const d = v.clone().normalize(); // dirección sobre la esfera unitaria
-    const bx = d.x * RX, by = d.y * RY, bz = d.z * RZ;
-    const f = pliegues(bx, by, bz);
-    // normal del elipsoide en el punto base
-    const nx = d.x / RX, ny = d.y / RY, nz = d.z / RZ;
-    const ln = Math.hypot(nx, ny, nz);
-    // fisura: hendidura en la línea media superior, se desvanece abajo
-    const puerta = suavidad(-0.25, 0.4, d.y);
-    const fis = 1 - 0.6 * Math.exp(-((bx / 0.085) ** 2)) * puerta;
-    const hendidura = 0.055 * Math.exp(-((bx / 0.11) ** 2)) * puerta;
-    const r = AMPL_PLIEGUE * f * fis - hendidura;
-    pos.setXYZ(i, bx + (nx / ln) * r, by + (ny / ln) * r, bz + (nz / ln) * r);
-    ocl[i] = suavidad(0.06, 0.62, Math.abs(f));
+    const s = superficieCorteza(d.x, d.y, d.z);
+    // fisura longitudinal: hendidura en la línea media, se desvanece abajo
+    const puerta = suavidad(-0.2, 0.5, s.py);
+    const fis = 1 - 0.62 * Math.exp(-((s.px / 0.08) ** 2)) * puerta;
+    const hendidura = 0.075 * Math.exp(-((s.px / 0.1) ** 2)) * puerta;
+    const r = AMPL_PLIEGUE * s.f * fis - hendidura;
+    pos.setXYZ(i, s.px + s.nx * r, s.py + s.ny * r, s.pz + s.nz * r);
+    ocl[i] = suavidad(0.06, 0.62, Math.abs(s.f));
     tipo[i] = 0;
   }
   geo.setAttribute('ocl', new THREE.BufferAttribute(ocl, 1));
   geo.setAttribute('tipo', new THREE.BufferAttribute(tipo, 1));
+  geo.setAttribute('oro', new THREE.BufferAttribute(oro, 1));
   geo.computeVertexNormals();
   return geo;
 }
@@ -196,43 +255,55 @@ function construirCerebelo(): THREE.BufferGeometry {
   const n = pos.count;
   const ocl = new Float32Array(n);
   const tipo = new Float32Array(n);
+  const oro = new Float32Array(n);
   const SX = 0.46, SY = 0.33, SZ = 0.4;
   for (let i = 0; i < n; i++) {
     const ux = pos.getX(i), uy = pos.getY(i), uz = pos.getZ(i);
     const ln = Math.hypot(ux, uy, uz) || 1;
-    const f = Math.tanh(4.4 * ruido3(ux * 2.4 + 5, uy * 9.5, uz * 2.4));
-    const d = 0.045 * f; // folias: relieve absoluto a lo largo de la radial
+    const r = ruido3(ux * 2.4 + 5, uy * 9.5, uz * 2.4);
+    const f = Math.tanh(4.4 * r);
+    const d = 0.052 * f; // folias: relieve absoluto a lo largo de la radial
     pos.setXYZ(i, (ux / ln) * (SX + d), (uy / ln) * (SY + d), (uz / ln) * (SZ + d));
     ocl[i] = suavidad(0.1, 0.75, Math.abs(f));
+    // Oro solo en el filo de la folia: banda estrecha del ruido, no la meseta
+    oro[i] = suavidad(0.15, 0.2, Math.abs(r)) * (1 - suavidad(0.24, 0.3, Math.abs(r)));
     tipo[i] = 1;
   }
   geo.translate(0, -0.56, -0.6);
   geo.setAttribute('ocl', new THREE.BufferAttribute(ocl, 1));
   geo.setAttribute('tipo', new THREE.BufferAttribute(tipo, 1));
+  geo.setAttribute('oro', new THREE.BufferAttribute(oro, 1));
   geo.computeVertexNormals();
   return geo;
 }
 
-/* Tallo: tubo cónico con bulbo (proto) en la parte superior */
+/* Tallo: haz grueso de fibras (crestas radiales) con bulbo (proto) arriba;
+   la cabeza queda embebida en la base del cerebro para integrarse */
 function construirTallo(): THREE.BufferGeometry {
-  const geo = new THREE.CylinderGeometry(0.09, 0.13, 0.78, 22, 10);
+  const geo = new THREE.CylinderGeometry(0.14, 0.2, 0.62, 26, 12);
   const pos = geo.getAttribute('position') as THREE.BufferAttribute;
   const n = pos.count;
   const ocl = new Float32Array(n);
   const tipo = new Float32Array(n);
+  const oro = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
     // bulbo del proto: ensancha cerca del extremo superior
-    const proto = 1 + 0.42 * Math.exp(-(((y - 0.22) / 0.16) ** 2));
-    pos.setX(i, x * proto);
-    pos.setZ(i, z * proto * 0.86);
-    ocl[i] = 0.75;
+    const proto = 1 + 0.38 * Math.exp(-(((y - 0.24) / 0.15) ** 2));
+    // haz de fibras: crestas verticales sutiles alrededor del tubo
+    const ang = Math.atan2(z, x);
+    const fibras = 1 + 0.09 * Math.sin(ang * 7 + y * 2);
+    pos.setX(i, x * proto * fibras);
+    pos.setZ(i, z * proto * fibras * 0.88);
+    ocl[i] = 0.7;
+    oro[i] = suavidad(0.86, 0.985, Math.sin(ang * 7 + y * 2)); // fibras en oro, línea fina
     tipo[i] = 2;
   }
-  geo.rotateX(0.2);
-  geo.translate(0, -0.88, -0.3);
+  geo.rotateX(0.18);
+  geo.translate(0, -0.78, -0.26);
   geo.setAttribute('ocl', new THREE.BufferAttribute(ocl, 1));
   geo.setAttribute('tipo', new THREE.BufferAttribute(tipo, 1));
+  geo.setAttribute('oro', new THREE.BufferAttribute(oro, 1));
   geo.computeVertexNormals();
   return geo;
 }
@@ -245,36 +316,38 @@ interface MuestraRed {
 
 function construirRed(): MuestraRed {
   const azar = crearAzar(SEMILLA ^ 0x9e3779b9);
-  const puntos: PuntoRed[] = [];
   const oro = Math.PI * (3 - Math.sqrt(5));
   const candidatos = 1100;
-  for (let i = 0; i < candidatos && puntos.length < N_NODOS; i++) {
+  const aceptados: PuntoRed[] = [];
+  for (let i = 0; i < candidatos; i++) {
     const y = 1 - (2 * (i + 0.5)) / candidatos;
     const r = Math.sqrt(Math.max(0, 1 - y * y));
     const th = oro * i;
     const dx = Math.cos(th) * r, dz = Math.sin(th) * r;
-    const bx = dx * RX, by = y * RY, bz = dz * RZ;
+    const s = superficieCorteza(dx, y, dz);
     // fuera de la zona del cerebelo/tallo y de la fisura exacta
-    if (by < -0.55 && bz < -0.2) continue;
-    if (Math.abs(bx) < 0.03 && by > 0.6) continue;
-    const f = pliegues(bx, by, bz);
-    const nx = dx / RX, ny = y / RY, nz = dz / RZ;
-    const ln = Math.hypot(nx, ny, nz);
-    const puerta = suavidad(-0.25, 0.4, y);
-    const fis = 1 - 0.6 * Math.exp(-((bx / 0.085) ** 2)) * puerta;
-    const hendidura = 0.055 * Math.exp(-((bx / 0.11) ** 2)) * puerta;
-    const rr = AMPL_PLIEGUE * f * fis - hendidura + 0.03; // leve vuelo sobre la superficie
-    const px = bx + (nx / ln) * rr, py = by + (ny / ln) * rr, pz = bz + (nz / ln) * rr;
+    if (s.py < -0.52 && s.pz < -0.25) continue;
+    if (Math.abs(s.px) < 0.03 && s.py > 0.6) continue;
+    const puerta = suavidad(-0.2, 0.5, s.py);
+    const fis = 1 - 0.62 * Math.exp(-((s.px / 0.08) ** 2)) * puerta;
+    const hendidura = 0.075 * Math.exp(-((s.px / 0.1) ** 2)) * puerta;
+    const rr = AMPL_PLIEGUE * s.f * fis - hendidura + 0.03; // leve vuelo sobre la superficie
+    const px = s.px + s.nx * rr, py = s.py + s.ny * rr, pz = s.pz + s.nz * rr;
     const [wf, wp, wo] = pesosCorteza(pz);
     const region = wf >= wp && wf >= wo ? 0 : wo >= wp ? 2 : 1;
-    puntos.push({
+    aceptados.push({
       posicion: new THREE.Vector3(px, py, pz),
-      normal: new THREE.Vector3(nx / ln, ny / ln, nz / ln),
+      normal: new THREE.Vector3(s.nx, s.ny, s.nz),
       tono: Math.min(1, Math.max(0, 0.5 + py / 2.6)),
       fase: azar() * Math.PI * 2,
       region,
     });
   }
+  // Aclareo a paso uniforme: el orden fibonacci pone la latitud según el
+  // índice, así que tomar solo los primeros N_NODOS los amontonaría
+  // en la coronilla; se recorren todos y se adelgaza cada `paso`.
+  const paso = Math.max(1, Math.floor(aceptados.length / N_NODOS));
+  const puntos = aceptados.filter((_, i) => i % paso === 0);
   // kNN simétrico con tope de distancia
   const vistos = new Set<string>();
   const aristas: [number, number][] = [];
@@ -338,22 +411,25 @@ function crearMaterialMasa(uniforms: Record<string, THREE.IUniform>): THREE.Shad
       /* glsl */ `
       attribute float tipo;
       attribute float ocl;
+      attribute float oro;
       varying vec3 vN;
-      varying vec3 vP;
+      varying vec3 vVista;
       varying float vOcl;
       varying float vAct;
       varying float vProf;
       varying float vTipo;
+      varying float vOro;
       void main() {
         float act;
         vec3 p = desplazaRegional(position, tipo, act);
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
         vProf = -mv.z;
         vN = normalize(normalMatrix * normal);
-        vP = (modelMatrix * vec4(p, 1.0)).xyz;
+        vVista = mv.xyz;
         vOcl = ocl;
         vAct = act;
         vTipo = tipo;
+        vOro = oro;
         gl_Position = projectionMatrix * mv;
       }
     `,
@@ -365,30 +441,40 @@ function crearMaterialMasa(uniforms: Record<string, THREE.IUniform>): THREE.Shad
       uniform float uFogNear;
       uniform float uFogFar;
       varying vec3 vN;
-      varying vec3 vP;
+      varying vec3 vVista;
       varying float vOcl;
       varying float vAct;
       varying float vProf;
       varying float vTipo;
+      varying float vOro;
       void main() {
         vec3 base = vTipo < 0.5 ? uColCorteza : (vTipo < 1.5 ? uColCerebelo : uColTallo);
         vec3 N = normalize(vN);
-        vec3 V = normalize(cameraPosition - vP);
-        vec3 L1 = normalize(vec3(0.55, 0.8, 0.5));
-        vec3 L2 = normalize(vec3(-0.7, 0.15, -0.75));
+        vec3 V = normalize(-vVista);
+        // Luces ancladas a la cámara (espacio de vista): el perfil siempre
+        // recibe la misma envolvente obsidiana desde cualquier órbita
+        vec3 L1 = normalize(vec3(0.45, 0.72, 0.52));
+        vec3 L2 = normalize(vec3(-0.62, -0.12, 0.42));
         float dif1 = clamp((dot(N, L1) + 0.4) / 1.4, 0.0, 1.0);
         float dif2 = clamp(dot(N, L2), 0.0, 1.0);
-        float rim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.6);
+        // Rim de vidrio: blanco-azulado frío solo en crestas expuestas y silueta
+        float rim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 5.0) * mix(0.35, 1.0, vOcl);
         vec3 H = normalize(L1 + V);
-        float spec = pow(clamp(dot(N, H), 0.0, 1.0), 26.0) * 0.28;
-        vec3 amb = mix(vec3(0.045, 0.055, 0.095), vec3(0.10, 0.105, 0.13), N.y * 0.5 + 0.5);
+        // Doble especular obsidiana: lustre cálido tenue + highlight frío fino en crestas
+        float nh = clamp(dot(N, H), 0.0, 1.0);
+        float specCalido = pow(nh, 32.0) * 0.035;
+        float specFrio = pow(nh, 120.0) * 0.20;
+        vec3 amb = mix(vec3(0.016, 0.019, 0.034), vec3(0.038, 0.042, 0.060), N.y * 0.5 + 0.5);
         vec3 luz = amb
-          + vec3(1.0, 0.87, 0.69) * 1.18 * dif1
-          + vec3(0.27, 0.91, 0.76) * 0.32 * dif2;
+          + vec3(1.0, 0.84, 0.62) * 0.55 * dif1
+          + vec3(0.45, 0.62, 0.95) * 0.22 * dif2;
         vec3 col = base * luz * mix(0.30, 1.0, vOcl);
-        col += vec3(1.0, 0.95, 0.85) * spec;
-        col += vec3(0.27, 0.91, 0.76) * rim * 0.33;
-        col += mix(vec3(0.27, 0.91, 0.76), vec3(1.0, 0.66, 0.30), 0.5) * vAct * 0.9;
+        col += vec3(1.0, 0.88, 0.66) * specCalido;
+        col += vec3(0.78, 0.88, 1.0) * (specFrio + rim * 0.46);
+        // Glow dorado de la región activada por el scroll
+        col += vec3(1.0, 0.66, 0.28) * vAct * 0.85;
+        // Trazas doradas fijas: folias del cerebelo y fibras del tallo
+        col += vec3(1.0, 0.62, 0.25) * vOro * (0.5 + 0.9 * vAct);
         float f = smoothstep(uFogNear, uFogFar, vProf);
         col = mix(col, uFondo, f);
         gl_FragColor = vec4(col, 1.0);
@@ -416,26 +502,33 @@ function crearMaterialNodos(uniforms: Record<string, THREE.IUniform>): THREE.Sha
       uniform float uAmplNodo;
       varying float vBrillo;
       varying float vTono;
+      varying float vHot;
       void main() {
         float act;
         vec3 p = desplazaRegional(position, 0.0, act);
         float pulso = 0.78 + 0.22 * sin(uTiempo * 1.4 + fase * 3.0);
-        vBrillo = (uPiso + uAmplNodo * act) * pulso;
+        float rnd = fract(sin(fase * 91.7) * 47453.5);
+        float hot = step(0.78, rnd); // ~22% de nodos calientes que rebosan al bloom
+        vBrillo = (uPiso + uAmplNodo * act) * pulso * (1.0 + hot * 0.8);
         vTono = tono;
+        vHot = hot;
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
-        gl_PointSize = uTam * (1.0 + act * 0.9) * uPx / max(0.1, -mv.z);
+        gl_PointSize = uTam * (1.0 + act * 0.9 + hot * 0.15) * uPx / max(0.1, -mv.z);
         gl_Position = projectionMatrix * mv;
       }
     `,
     fragmentShader: /* glsl */ `
-      uniform vec3 uTeal;
-      uniform vec3 uAmb;
+      uniform vec3 uOro;
+      uniform vec3 uOroClaro;
       varying float vBrillo;
       varying float vTono;
+      varying float vHot;
       void main() {
         float d = length(gl_PointCoord - 0.5);
-        float a = smoothstep(0.5, 0.12, d);
-        vec3 col = mix(uTeal, uAmb, vTono * 0.65) * vBrillo;
+        float a = smoothstep(0.28, 0.03, d); // halo compacto: sin neblina aditiva
+        vec3 col = mix(uOro, uOroClaro, vTono * 0.6) * vBrillo;
+        // núcleo cálido en los nodos calientes: chispa que florece
+        col += vec3(1.0, 0.82, 0.5) * vHot * smoothstep(0.12, 0.02, d) * 0.5;
         gl_FragColor = vec4(col, a * min(1.0, vBrillo));
       }
     `,
@@ -461,10 +554,10 @@ function crearMaterialAristas(uniforms: Record<string, THREE.IUniform>): THREE.S
       }
     `,
     fragmentShader: /* glsl */ `
-      uniform vec3 uTeal;
+      uniform vec3 uOro;
       varying float vAct;
       void main() {
-        gl_FragColor = vec4(uTeal * (0.55 + vAct * 1.3), 0.14 + vAct * 0.5);
+        gl_FragColor = vec4(uOro * (0.8 + vAct * 1.3), 0.3 + vAct * 0.5);
       }
     `,
   });
@@ -533,7 +626,7 @@ export function crearMotor(
   const escena = new THREE.Scene();
   escena.background = new THREE.Color(COLOR_FONDO);
   const camara = new THREE.PerspectiveCamera(55, 1, 0.1, 60);
-  camara.position.set(-2.1, 0.9, 3.6);
+  camara.position.set(-2.9, 0.35, 0.2); // perfil lateral inicial (hero)
 
   /* ── Uniformes compartidos (misma referencia en todos los materiales) ── */
   const uAct = { value: [0, 0, 0, 0, 0] as number[] };
@@ -557,15 +650,15 @@ export function crearMotor(
     uPx: { value: 600 },
     uPiso: { value: PISO_NODO },
     uAmplNodo: { value: AMPL_NODO },
-    uTeal: { value: new THREE.Color(COLOR_ACENTO) },
-    uAmb: { value: new THREE.Color(COLOR_AMBAR) },
+    uOro: { value: new THREE.Color(COLOR_ORO) },
+    uOroClaro: { value: new THREE.Color(COLOR_ORO_CLARO) },
   };
-  const uniAristas = { ...comunes, uTeal: { value: new THREE.Color(COLOR_ACENTO) } };
+  const uniAristas = { ...comunes, uOro: { value: new THREE.Color(COLOR_ORO) } };
   const uniSenales = {
     ...comunes,
     uTam: { value: TAM_SENAL },
     uPx: { value: 600 },
-    uSenal: { value: new THREE.Color('#ffe9c9') },
+    uSenal: { value: new THREE.Color(COLOR_ORO_CLARO) },
   };
 
   /* ── Masa cerebral: corteza + cerebelo + tallo, una sola material ── */
@@ -655,10 +748,10 @@ export function crearMotor(
 
   escena.add(red);
 
-  /* ── Post-procesado: bloom sutil para brillos y señales ── */
+  /* ── Post-procesado: bloom para que el oro de la red resplandezca ── */
   const composer = new EffectComposer(renderer);
   composer.addPass(new RenderPass(escena, camara));
-  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.5, 0.55, 0.62);
+  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.62, 0.6, 0.52);
   composer.addPass(bloom);
   composer.addPass(new OutputPass());
 
@@ -679,11 +772,15 @@ export function crearMotor(
     tiempoAcumulado += dt;
     progreso += (objetivoProgreso - progreso) * Math.min(1, dt * 4);
 
-    // Actividad gaussiana por región según el progreso del scroll
+    // Actividad gaussiana por región según el progreso del scroll.
+    // Rampa global: en el hero (progreso≈0) el cerebro es obsidiana pura;
+    // la actividad solo emerge conforme se avanza en el scroll.
+    const tRampa = Math.min(1, Math.max(0, (progreso - 0.02) / 0.14));
+    const rampa = tRampa * tRampa * (3 - 2 * tRampa); // smoothstep
     const act = uAct.value;
     for (let i = 0; i < 5; i++) {
       const d = (progreso - CENTROS_ACTIVACION[i]) / SIGMA_REGION;
-      act[i] = Math.exp(-d * d);
+      act[i] = Math.exp(-d * d) * rampa;
     }
     uTiempo.value = tiempoAcumulado;
 
@@ -701,16 +798,19 @@ export function crearMotor(
     }
     attrT.needsUpdate = true;
 
-    // Órbita de cámara: recorre frontal→lateral→posterior (~175°) para que la
-    // región activada por el scroll quede siempre de frente; respira y responde
-    // al puntero con parallax. Al final baja y mira al cerebelo/tallo.
+    // Órbita en dos barridos: parte de PERFIL lateral en el hero (la
+    // silueta del cerebro se lee de side), gira al frontal (~0.2) y da la
+    // vuelta a la nuca (~0.62) para que la región activada por el scroll
+    // quede siempre de frente. Al final baja y mira al cerebelo/tallo.
     const parallax = movimientoReducido ? 0 : 1;
+    const barrido =
+      suavidad(0, 0.2, progreso) * 1.62 + suavidad(0.35, 0.62, progreso) * 3.14;
     const ang =
-      -0.55 + progreso * 3.05 + Math.sin(tiempoAcumulado * 0.05) * 0.05 + punteroX * 0.1 * parallax;
-    const radio = 4.0 - progreso * 0.45;
+      -1.62 + barrido + Math.sin(tiempoAcumulado * 0.05) * 0.05 + punteroX * 0.1 * parallax;
+    const radio = 2.9 - progreso * 0.4;
     camara.position.set(
       Math.sin(ang) * radio,
-      0.72 - progreso * 0.5 + Math.sin(tiempoAcumulado * 0.04) * 0.07 - punteroY * 0.45 * parallax,
+      0.35 - progreso * 0.55 + Math.sin(tiempoAcumulado * 0.04) * 0.07 - punteroY * 0.45 * parallax,
       Math.cos(ang) * radio
     );
     camara.lookAt(0, -0.12 - progreso * 0.28, -0.35 * progreso);
