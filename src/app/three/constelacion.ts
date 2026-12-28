@@ -1,5 +1,5 @@
 /* La constelación — motor 3D de kpucha.dev
-   Red neuronal estilizada que evoluciona con el scroll.
+   Cerebro estilizado en nodos y aristas que evoluciona con el scroll.
    Módulo puro (sin Angular); se carga de forma perezosa. */
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -7,14 +7,22 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-/* Parámetros de la red (ver plan de diseño) */
-const CAPAS = [4, 6, 8, 6, 3];
-const SEPARACION_Z = 9;
-const RADIO_BASE = 3.1;
+/* Parámetros del cerebro (ver plan de diseño) */
+const SEMIEJES_X = 1.35; // semieje x (ancho) de cada hemisferio
+const SEMIEJES_Y = 1.08; // semieje y (alto)
+const SEMIEJES_Z = 1.78; // semieje z (largo)
+const ANCHO_FISURA = 0.3; // se omite la banda |x| < esto (fisura longitudinal)
+const POR_HEMISFERIO = 140; // nodos por hemisferio
+const PUNTOS_CEREBELO = 36;
+const PUNTOS_TALLO = 12;
 const COLOR_FONDO = 0x07080d;
 const COLOR_ACENTO = '#46e8c2';
 const COLOR_AMBAR = '#ffb054';
 const NUM_SENALES = 90;
+const K_VECINOS = 3; // vecinos más cercanos por nodo al trazar aristas
+const DIST_MAX_ARISTA = 1.0; // tope de distancia para conectar
+const PISO_BRILLO = 0.55; // los nodos nunca se apagan del todo
+const SEMILLA = 20261228; // PRNG determinista: misma forma en cada carga
 
 export interface OpcionesMotor {
   /** true → un solo fotograma estático por cambio de progreso, sin bucle RAF */
@@ -32,7 +40,7 @@ export interface MotorConstelacion {
 
 interface PuntoRed {
   posicion: THREE.Vector3;
-  capa: number;
+  tono: number; // 0..1, tinte espacial (más arriba → más ámbar)
   fase: number;
 }
 
@@ -42,41 +50,97 @@ interface Senal {
   velocidad: number;
 }
 
-/* Posiciones deterministas de los nodos por capa */
-function construirPuntos(): { puntos: PuntoRed[]; porCapa: number[][] } {
-  const puntos: PuntoRed[] = [];
-  const porCapa: number[][] = [];
-  let i = 0;
-  for (let c = 0; c < CAPAS.length; c++) {
-    const z = (c - (CAPAS.length - 1) / 2) * SEPARACION_Z;
-    const indices: number[] = [];
-    for (let k = 0; k < CAPAS[c]; k++) {
-      const angulo = (k / CAPAS[c]) * Math.PI * 2 + c * 0.7;
-      puntos.push({
-        posicion: new THREE.Vector3(
-          Math.cos(angulo) * RADIO_BASE,
-          Math.sin(angulo) * RADIO_BASE,
-          z
-        ),
-        capa: c,
-        fase: (i * 2.399963) % (Math.PI * 2), // razón áurea, variado
-      });
-      indices.push(i);
-      i++;
-    }
-    porCapa.push(indices);
-  }
-  return { puntos, porCapa };
+/* PRNG determinista (mulberry32): la forma es estable entre cargas */
+function crearAzar(semilla: number): () => number {
+  let a = semilla >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
-/* Aristas bipartitas completas entre capas consecutivas */
-function construirAristas(porCapa: number[][]): [number, number][] {
+/* Pliegues: ruido senoidal multi-octava sobre la dirección esférica */
+function pliegues(sx: number, sy: number, sz: number, escala: number): number {
+  return (
+    0.16 * Math.sin(3.1 * sx * escala + 1.7) * Math.sin(2.7 * sy * escala + 0.8) * Math.sin(3.9 * sz * escala + 2.3) +
+    0.09 * Math.sin(6.3 * sy * escala + 1.1) * Math.sin(5.1 * sz * escala + 2.9) +
+    0.05 * Math.sin(9.7 * sx * escala + 3.3 * sz) * Math.cos(8.3 * sy * escala - 2.1 * sz)
+  );
+}
+
+/* Posiciones deterministas: hemisferios elipsoidales, cerebelo y tallo */
+function construirPuntos(): PuntoRed[] {
+  const puntos: PuntoRed[] = [];
+  const azar = crearAzar(SEMILLA);
+  let indice = 0;
+  const agregar = (x: number, y: number, z: number): void => {
+    puntos.push({
+      posicion: new THREE.Vector3(x, y, z),
+      tono: Math.min(1, Math.max(0, 0.5 + y / (2 * SEMIEJES_Y))),
+      fase: (indice * 2.399963) % (Math.PI * 2), // razón áurea, variado
+    });
+    indice++;
+  };
+
+  /* Hemisferios: muestreo esférico con rechazo en la fisura */
+  const minSx = ANCHO_FISURA / SEMIEJES_X;
+  for (const lado of [1, -1]) {
+    let colocados = 0;
+    for (let intento = 0; colocados < POR_HEMISFERIO && intento < POR_HEMISFERIO * 40; intento++) {
+      const cosT = azar() * 2 - 1;
+      const sinT = Math.sqrt(1 - cosT * cosT);
+      const phi = azar() * Math.PI * 2;
+      const sx = sinT * Math.cos(phi);
+      if (sx * lado <= 0 || Math.abs(sx) < minSx) continue;
+      const sy = cosT;
+      const sz = sinT * Math.sin(phi);
+      const k = 1 + pliegues(sx, sy, sz, 1);
+      agregar(SEMIEJES_X * sx * k, SEMIEJES_Y * sy * k, SEMIEJES_Z * sz * k);
+      colocados++;
+    }
+  }
+
+  /* Cerebelo: blob abajo-atrás con folias más finas */
+  for (let n = 0; n < PUNTOS_CEREBELO; n++) {
+    const cosT = azar() * 2 - 1;
+    const sinT = Math.sqrt(1 - cosT * cosT);
+    const phi = azar() * Math.PI * 2;
+    const sx = sinT * Math.cos(phi);
+    const sz = sinT * Math.sin(phi);
+    const k = 1 + pliegues(sx, cosT, sz, 2.6) * 0.8;
+    agregar(0.72 * sx * k, -0.78 + 0.4 * cosT * k, -1.05 + 0.52 * sz * k);
+  }
+
+  /* Tallo: curva de la base del cerebro hacia abajo-adelante */
+  for (let n = 0; n < PUNTOS_TALLO; n++) {
+    const t = n / (PUNTOS_TALLO - 1);
+    agregar(0.05 * Math.sin(n * 2.4), -0.55 - 1.07 * t, -0.28 + 0.5 * t * t);
+  }
+
+  return puntos;
+}
+
+/* Aristas kNN: cada nodo conecta con sus K vecinos más cercanos */
+function construirAristas(puntos: PuntoRed[]): [number, number][] {
   const aristas: [number, number][] = [];
-  for (let c = 0; c < porCapa.length - 1; c++) {
-    for (const a of porCapa[c]) {
-      for (const b of porCapa[c + 1]) {
-        aristas.push([a, b]);
-      }
+  const vistos = new Set<number>();
+  for (let i = 0; i < puntos.length; i++) {
+    const candidatas: { j: number; d: number }[] = [];
+    for (let j = 0; j < puntos.length; j++) {
+      if (j === i) continue;
+      const d = puntos[i].posicion.distanceTo(puntos[j].posicion);
+      if (d <= DIST_MAX_ARISTA) candidatas.push({ j, d });
+    }
+    candidatas.sort((a, b) => a.d - b.d);
+    for (let n = 0; n < Math.min(K_VECINOS, candidatas.length); n++) {
+      const j = candidatas[n].j;
+      const clave = i < j ? i * 10000 + j : j * 10000 + i;
+      if (vistos.has(clave)) continue;
+      vistos.add(clave);
+      aristas.push(i < j ? [i, j] : [j, i]);
     }
   }
   return aristas;
@@ -104,17 +168,16 @@ export function crearMotor(
   /* ── Escena, niebla y cámara ── */
   const escena = new THREE.Scene();
   escena.background = new THREE.Color(COLOR_FONDO);
-  escena.fog = new THREE.Fog(COLOR_FONDO, 18, 58);
+  escena.fog = new THREE.Fog(COLOR_FONDO, 7, 20);
 
   const camara = new THREE.PerspectiveCamera(55, 1, 0.1, 140);
-  camara.position.set(0, 1.4, 30);
+  camara.position.set(0, 0.9, 9.6);
 
-  /* ── Geometría de la red ── */
-  const { puntos, porCapa } = construirPuntos();
-  const aristas = construirAristas(porCapa);
-  const totalCapas = CAPAS.length;
+  /* ── Geometría del cerebro ── */
+  const puntos = construirPuntos();
+  const aristas = construirAristas(puntos);
 
-  /* Nodos: icosaedros instancados, color teal→ámbar por capa y fase */
+  /* Nodos: icosaedros instancados, color teal→ámbar por tono y fase */
   const geoNodo = new THREE.IcosahedronGeometry(0.16, 1);
   const matNodo = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.95 });
   const nodos = new THREE.InstancedMesh(geoNodo, matNodo, puntos.length);
@@ -129,9 +192,8 @@ export function crearMotor(
     const p = puntos[i];
     tmpMatriz.compose(p.posicion, cuaternion, vecEscala.set(1, 1, 1));
     nodos.setMatrixAt(i, tmpMatriz);
-    const tCapa = p.capa / (totalCapas - 1);
     const variacion = (Math.sin(p.fase * 2.1) + 1) / 2;
-    tmpColor.lerpColors(colorTeal, colorAmb, tCapa * 0.55 + variacion * 0.25);
+    tmpColor.lerpColors(colorTeal, colorAmb, p.tono * 0.5 + variacion * 0.25);
     nodos.setColorAt(i, tmpColor);
   }
   nodos.instanceMatrix.needsUpdate = true;
@@ -150,7 +212,7 @@ export function crearMotor(
   const matArista = new THREE.LineBasicMaterial({
     color: COLOR_ACENTO,
     transparent: true,
-    opacity: 0.14,
+    opacity: 0.1,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
@@ -190,15 +252,20 @@ export function crearMotor(
   red.add(nodos, mallaAristas, mallaSenal);
   escena.add(red);
 
-  /* ── Ruta de la cámara a través de la red (guiada por scroll) ── */
-  const rutaCamara = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 1.8, 36),
-    new THREE.Vector3(2.6, 1.0, 24),
-    new THREE.Vector3(-2.4, 0.2, 10),
-    new THREE.Vector3(2.0, -0.8, -4),
-    new THREE.Vector3(-1.4, 0.6, -18),
-    new THREE.Vector3(0, 1.4, -30),
-  ]);
+  /* ── Órbita de la cámara alrededor del cerebro (guiada por scroll) ──
+     Curva cerrada: el scroll recorre una órbita completa sin costuras. */
+  const rutaCamara = new THREE.CatmullRomCurve3(
+    [
+      new THREE.Vector3(0, 0.9, 9.6), // frente, lejano (hero)
+      new THREE.Vector3(4.6, 1.5, 5.8), // barrido a la derecha
+      new THREE.Vector3(6.2, 0.2, -0.8), // perfil derecho, cerca
+      new THREE.Vector3(3.2, -0.9, -5.8), // detrás-derecha
+      new THREE.Vector3(-3.6, 0.6, -5.4), // detrás-izquierda
+      new THREE.Vector3(-5.6, 1.3, 0.6), // perfil izquierdo
+      new THREE.Vector3(-3.0, 0.4, 4.6), // cierre: frente-izquierda, más cerca
+    ],
+    true
+  );
   const puntoRuta = new THREE.Vector3();
   const tmpVector = new THREE.Vector3();
 
@@ -219,13 +286,11 @@ export function crearMotor(
   let tiempoAcumulado = 0; // reloj de la animación (segundos)
   let ultimoFotograma = 0; // performance.now() del último tick
   let idSolicitud = 0; // id de requestAnimationFrame
-  const puntoMirada = new THREE.Vector3();
 
-  /* Color base de un nodo: teal→ámbar según capa y fase */
+  /* Color base de un nodo: teal→ámbar según tono espacial y fase */
   function colorBaseNodo(p: PuntoRed, destino: THREE.Color): THREE.Color {
-    const tCapa = p.capa / (totalCapas - 1);
     const variacion = (Math.sin(p.fase * 2.1) + 1) / 2;
-    return destino.lerpColors(colorTeal, colorAmb, tCapa * 0.55 + variacion * 0.25);
+    return destino.lerpColors(colorTeal, colorAmb, p.tono * 0.5 + variacion * 0.25);
   }
 
   /* Un fotograma de animación: pulsa nodos, activa capas,
@@ -240,8 +305,9 @@ export function crearMotor(
     red.rotation.y = tiempoAcumulado * 0.05;
     red.rotation.x = Math.sin(tiempoAcumulado * 0.11) * 0.08;
 
-    // Capa enfocada según el progreso; los nodos cercanos se iluminan
-    const capaEnfoque = progreso * (totalCapas - 1);
+    // Onda de brillo viajera según el scroll (frente → fondo)
+    const centroOnda = 1 - 2 * progreso;
+    const largoOnda = SEMIEJES_Z * 1.3;
 
     for (let i = 0; i < puntos.length; i++) {
       const p = puntos[i];
@@ -249,9 +315,9 @@ export function crearMotor(
       const pulso = 1 + 0.22 * Math.sin(tiempoAcumulado * 2 + p.fase * 3);
       tmpMatriz.compose(p.posicion, cuaternion, vecEscala.set(pulso, pulso, pulso));
       nodos.setMatrixAt(i, tmpMatriz);
-      // Activación de capa: los nodos cerca del foco Brillan más
-      const dCapa = p.capa - capaEnfoque;
-      const brillo = 0.5 + 0.9 * Math.exp(-dCapa * dCapa * 0.8);
+      // La onda barre el cerebro; PISO_BRILLO evita que los nodos se pierdan
+      const dOnda = p.posicion.z / largoOnda - centroOnda;
+      const brillo = PISO_BRILLO + 0.95 * Math.exp(-dOnda * dOnda * 2.2);
       colorBaseNodo(p, tmpColor).multiplyScalar(brillo);
       nodos.setColorAt(i, tmpColor);
     }
@@ -274,16 +340,15 @@ export function crearMotor(
     }
     (geoSenal.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
 
-    // Cámara sobre la ruta, con parallax del puntero
+    // Cámara sobre la órbita, con parallax del puntero; mirada al cerebro
     rutaCamara.getPoint(progreso, puntoRuta);
     const parallax = movimientoReducido ? 0 : 1;
     camara.position.set(
-      puntoRuta.x + punteroX * 1.6 * parallax,
-      puntoRuta.y - punteroY * 1.1 * parallax,
+      puntoRuta.x + punteroX * 1.1 * parallax,
+      puntoRuta.y - punteroY * 0.8 * parallax,
       puntoRuta.z
     );
-    rutaCamara.getPoint(Math.min(1, progreso + 0.08), puntoMirada);
-    camara.lookAt(puntoMirada.x * 0.35, puntoMirada.y * 0.35, puntoRuta.z - 14);
+    camara.lookAt(0, -0.1, 0);
   }
 
   /* ── Fotograma estático (movimiento reducido) ──

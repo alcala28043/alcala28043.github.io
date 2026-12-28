@@ -48,7 +48,7 @@ describe('App', () => {
     const compiled = fixture.nativeElement as HTMLElement;
     // El título parte la frase con <em> y <br />; normalizamos espacios.
     const titulo = compiled.querySelector('h1')?.textContent ?? '';
-    expect(titulo.replace(/\s+/g, ' ')).toContain('Construyo sistemas que pulsan');
+    expect(titulo.replace(/\s+/g, ' ')).toContain('Construyo sistemas que evolucionan');
   });
 
   it('incluye la capa 3D y los anclajes de navegación', async () => {
